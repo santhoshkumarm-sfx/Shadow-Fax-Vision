@@ -285,8 +285,8 @@ const PAGES = [
   {id:'dashboard', label:'Dashboard', num:'01'},
   {id:'library', label:'Library', num:'02'},
   {id:'validate', label:'Validate Shipment', num:'03'},
-  {id:'admin', label:'Admin Panel', num:'04'},
-  {id:'reports', label:'Reports', num:'05'},
+  {id:'reports', label:'Reports', num:'04'},
+  {id:'admin', label:'Admin Panel', num:'05'},
 ];
 
 function renderShell(){
@@ -430,7 +430,7 @@ function renderLibrary(main){
       const fraud = imgs.filter(i=>i.status==='Fraud').length;
       return `<div class="card product-card">
         <div class="row"><span class="cat">${cat?cat.name:'—'}</span><span>${imgs.length} imgs</span></div>
-        <h4>${p.name}</h4>
+        <h4>${p.name} <span class="badge">#${p.code||'—'}</span></h4>
         <div class="thumbs">${imgs.slice(0,5).map(i=>`<img src="${i.url}" title="${i.status}">`).join('') || '<div style="font-size:11px;color:var(--muted);">No images yet</div>'}</div>
         <div class="row"><span>${fraud} fraud tagged</span><span>${imgs.length-fraud} verified</span></div>
         <div style="display:flex;gap:6px;margin-top:4px;">
@@ -460,6 +460,14 @@ function deleteProduct(id){
   saveData(); toast('Product deleted'); renderShell();
 }
 
+function genProductCode(){
+  // 6-digit pinned product code, unique against existing products
+  let code;
+  do { code = String(Math.floor(100000 + Math.random()*900000)); }
+  while (DATA.products.some(p=>p.code===code));
+  return code;
+}
+
 let MODAL_PRODUCT_ID = null;
 function openAddProductModal(productId){
   MODAL_PRODUCT_ID = productId || null;
@@ -471,9 +479,15 @@ function openAddProductModal(productId){
   overlay.innerHTML = `
     <div class="card" style="width:520px;max-width:92vw;max-height:88vh;overflow:auto;padding:22px;">
       <div class="section-title">${existing?'Edit Product':'Add Product'}</div>
-      <div class="formrow">
-        <label>Product name</label>
-        <input type="text" id="m-name" value="${existing?existing.name:''}" placeholder="e.g. Lakmé Kajal 12ml">
+      <div class="two-col">
+        <div class="formrow">
+          <label>Product name</label>
+          <input type="text" id="m-name" value="${existing?existing.name:''}" placeholder="e.g. Lakmé Kajal 12ml">
+        </div>
+        <div class="formrow">
+          <label>Product code</label>
+          <input type="text" id="m-code" value="${existing?existing.code:genProductCode()}" placeholder="e.g. 403403">
+        </div>
       </div>
       <div class="formrow">
         <label>Category</label>
@@ -544,17 +558,21 @@ function openAddProductModal(productId){
   document.getElementById('m-cancel').addEventListener('click', closeModal);
   document.getElementById('m-save').addEventListener('click', ()=>{
     const name = document.getElementById('m-name').value.trim();
+    const code = document.getElementById('m-code').value.trim();
     const catId = document.getElementById('m-cat').value;
     if(!name){ toast('Product name is required'); return; }
+    if(!code){ toast('Product code is required'); return; }
     if(!catId){ toast('Add a category first'); return; }
+    const codeTaken = DATA.products.some(p=>p.code===code && p.id!==(existing&&existing.id));
+    if(codeTaken){ toast('That product code is already in use'); return; }
     let prod = existing;
     if(!prod){
-      prod = {id: uid('prod'), name, categoryId: catId, createdAt: nowISO()};
+      prod = {id: uid('prod'), name, code, categoryId: catId, createdAt: nowISO()};
       DATA.products.push(prod);
-      addAudit('Product added', name);
+      addAudit('Product added', `${name} (#${code})`);
     } else {
-      prod.name = name; prod.categoryId = catId;
-      addAudit('Product edited', name);
+      prod.name = name; prod.code = code; prod.categoryId = catId;
+      addAudit('Product edited', `${name} (#${code})`);
     }
     pendingUploads.forEach(u=>{ u.productId = prod.id; DATA.images.push(u); });
     if(pendingUploads.length) addAudit('Images uploaded to library', `${pendingUploads.length} image(s) → ${name}`);
@@ -609,7 +627,7 @@ function renderValidate(main){
         ${prods.map(p=>{
           const imgs = DATA.images.filter(i=>i.productId===p.id);
           return `<button class="btn btn-outline" style="justify-content:flex-start;flex-direction:column;align-items:flex-start;padding:14px;" ${!imgs.length?'disabled':''} onclick="selectProduct('${p.id}')">
-            <span style="font-weight:700;">${p.name}</span><span style="font-size:11.5px;color:var(--muted);">${imgs.length} verified image(s)</span></button>`;
+            <span style="font-weight:700;">${p.name} <span class="badge" style="background:var(--forest);">#${p.code||'—'}</span></span><span style="font-size:11.5px;color:var(--muted);">${imgs.length} verified image(s)</span></button>`;
         }).join('')}
       </div>
     </div>`;
