@@ -931,6 +931,22 @@ function renderAdmin(main){
       </div>
     </div>
     <div class="card" style="padding:18px;margin-top:18px;">
+      <div class="section-title">Bulk Import from Manifest</div>
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px;">
+        Paste or upload the <code>shadowvision-import-manifest.json</code> produced by the Apps Script's <code>buildManifest()</code>. Creates categories/products automatically and pulls every embedded image straight into the Library — no per-product manual entry.
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <input type="file" id="import-file" accept=".json,application/json" style="display:none;">
+        <button class="btn btn-outline" id="import-file-btn">Upload manifest.json</button>
+        <span style="font-size:12px;color:var(--muted);align-self:center;">or paste below</span>
+      </div>
+      <div class="formrow">
+        <textarea id="import-paste" rows="5" placeholder='Paste the full manifest JSON here'></textarea>
+      </div>
+      <button class="btn btn-primary" id="import-run-btn">Import into Library</button>
+      <div id="import-status" style="font-size:12.5px;margin-top:10px;"></div>
+    </div>
+    <div class="card" style="padding:18px;margin-top:18px;">
       <div class="section-title">Audit Log</div>
       ${DATA.audit.length ? DATA.audit.slice(0,30).map(a=>`<div class="audit-item"><span class="t">${fmtDate(a.timestamp)}</span><span><b>${a.action}</b> — ${a.details||''}</span></div>`).join('') : emptyState('No activity yet','')}
     </div>
@@ -959,6 +975,78 @@ function renderAdmin(main){
     addAudit('AWB lookup URL updated', DATA.settings.awbLookupUrl);
     saveData(); toast('Saved AWB lookup URL');
   });
+  const importFileInput = document.getElementById('import-file');
+  document.getElementById('import-file-btn').addEventListener('click', ()=>importFileInput.click());
+  importFileInput.addEventListener('change', async (e)=>{
+    const file = e.target.files[0];
+    if(!file) return;
+    document.getElementById('import-paste').value = await file.text();
+  });
+  document.getElementById('import-run-btn').addEventListener('click', runBulkImport);
+}
+
+async function runBulkImport(){
+  const status = document.getElementById('import-status');
+  const raw = document.getElementById('import-paste').value.trim();
+  if(!raw){ status.innerHTML = '<span style="color:var(--red);">Paste or upload a manifest first.</span>'; return; }
+  let manifest;
+  try{ manifest = JSON.parse(raw); }
+  catch(err){ status.innerHTML = `<span style="color:var(--red);">Not valid JSON: ${err.message}</span>`; return; }
+  if(!manifest.products || !Array.isArray(manifest.products)){
+    status.innerHTML = '<span style="color:var(--red);">This doesn\'t look like a shadowvision manifest (no "products" array).</span>';
+    return;
+  }
+
+  status.textContent = 'Importing…';
+  let productsCreated=0, productsUpdated=0, imagesAdded=0, imagesSkippedNoBase64=0, imagesSkippedDup=0;
+
+  for(const p of manifest.products){
+    // Category: match by name (case-insensitive), create if new
+    let cat = DATA.categories.find(c=>c.name.toLowerCase()===String(p.category||'Uncategorized').toLowerCase());
+    if(!cat){
+      cat = {id: uid('cat'), name: p.category || 'Uncategorized'};
+      DATA.categories.push(cat);
+    }
+    // Product: match by sourceKey (the manifest's productKey) so re-imports update rather than duplicate
+    let prod = DATA.products.find(pp=>pp.sourceKey===p.productKey);
+    if(!prod){
+      prod = {id: uid('prod'), name: p.name, code: genProductCode(), categoryId: cat.id, sourceKey: p.productKey, createdAt: nowISO()};
+      DATA.products.push(prod);
+      productsCreated++;
+    } else {
+      prod.name = p.name; prod.categoryId = cat.id;
+      productsUpdated++;
+    }
+
+    for(const shipment of (p.shipments||[])){
+      for(const img of (shipment.images||[])){
+        if(!img.base64){ imagesSkippedNoBase64++; continue; }
+        // Dedupe: same product + same source filename already imported
+        const dup = DATA.images.some(existing=>existing.productId===prod.id && existing._sourceFile===img.name);
+        if(dup){ imagesSkippedDup++; continue; }
+        const dataUrl = `data:${img.mimeType||'image/jpeg'};base64,${img.base64}`;
+        const el = new Image();
+        try{
+          await new Promise((resolve,reject)=>{ el.onload=resolve; el.onerror=reject; el.src=dataUrl; });
+          const hash = await computeHash(el);
+          DATA.images.push({
+            id: uid('img'), productId: prod.id, url: dataUrl, hash,
+            status: 'Verified', verifiedBy: 'Nvd (bulk import)', verifiedDate: nowISO(),
+            source: 'library', _sourceFile: img.name, _sourceAwb: shipment.awb
+          });
+          imagesAdded++;
+        }catch(e){ imagesSkippedNoBase64++; }
+      }
+    }
+  }
+
+  addAudit('Bulk import from manifest', `${productsCreated} new products, ${productsUpdated} updated, ${imagesAdded} images added`);
+  saveData();
+  status.innerHTML = `<span style="color:var(--forest);">✓ Done — ${productsCreated} product(s) created, ${productsUpdated} updated, ${imagesAdded} image(s) added.</span>` +
+    (imagesSkippedDup ? `<br>${imagesSkippedDup} image(s) skipped (already imported).` : '') +
+    (imagesSkippedNoBase64 ? `<br><span style="color:var(--amber);">${imagesSkippedNoBase64} image(s) skipped — no embedded base64 data (re-run buildManifest() with the latest script version).</span>` : '') +
+    `<br><span style="color:var(--muted);">Check Dashboard / Library to see the new counts.</span>`;
+  toast('Import complete — see status below');
 }
 
 /* ============ REPORTS ============ */
