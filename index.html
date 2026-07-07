@@ -175,7 +175,8 @@ let DATA = {
   products: [],
   images: [],       // {id, productId, url, hash, status:'Verified'|'Fraud', verifiedBy, verifiedDate, source}
   validations: [],   // {id, productId, uploadedImages:[{url,hash}], topMatches, prediction, confidence, avgSimilarity, timestamp, reviewDecision, reviewer, reviewDate}
-  settings: { threshOriginal: 95, threshDoubtful: 80, modelVersion: 'v1.0-sim-ahash' },
+  settings: { threshOriginal: 95, threshDoubtful: 80, modelVersion: 'v1.0-sim-ahash',
+              awbLookupUrl: 'https://script.google.com/macros/s/AKfycbwXjHMW9SINLjvB2EAG6zuxfv2q942nQ-2Z8Hgh2j6hkE2_3C9rV6FybwX2YwmuwHCMnA/exec' },
   audit: []
 };
 let route = 'dashboard';
@@ -635,8 +636,24 @@ function renderValidate(main){
   }
   if(step===3){
     const prod = DATA.products.find(p=>p.id===VALIDATE_STATE.productId);
-    body.innerHTML = `<div class="card" style="padding:18px;">
-      <div class="section-title">Upload New X-ray Image(s) — ${prod.name}</div>
+    body.innerHTML = `<div class="card" style="padding:18px;margin-bottom:16px;">
+      <div class="section-title">Fetch by AWB (Drive lookup)</div>
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px;">Pulls the shipment's X-ray photo straight from Drive via the Apps Script endpoint, instead of uploading manually.</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <input type="text" id="awb-input" placeholder="e.g. SF3201408623F" style="flex:1;min-width:180px;padding:9px 11px;border:1px solid var(--line);border-radius:7px;font-size:13.5px;">
+        <button class="btn btn-primary" id="awb-fetch-btn">Fetch image</button>
+      </div>
+      <div id="awb-fetch-status" style="font-size:12.5px;margin-top:10px;"></div>
+      <div id="awb-fallback" style="display:none;margin-top:10px;">
+        <div class="formrow">
+          <label>Couldn't fetch automatically (likely CORS) — paste the JSON response here instead</label>
+          <textarea id="awb-paste" rows="4" placeholder='Paste the {"found":true,...} response from opening the URL directly in a browser tab'></textarea>
+        </div>
+        <button class="btn btn-outline" id="awb-paste-btn">Use pasted response</button>
+      </div>
+    </div>
+    <div class="card" style="padding:18px;">
+      <div class="section-title">Or Upload New X-ray Image(s) — ${prod.name}</div>
       <div class="dropzone" id="v-drop">
         <div class="icon">⇧</div>
         <div>Drag &amp; drop the captured X-ray image(s)</div>
@@ -656,6 +673,8 @@ function renderValidate(main){
     drop.addEventListener('dragleave', ()=>drop.classList.remove('drag'));
     drop.addEventListener('drop', e=>{e.preventDefault(); drop.classList.remove('drag'); handleValUploads(e.dataTransfer.files);});
     document.getElementById('v-run').addEventListener('click', runComparison);
+    document.getElementById('awb-fetch-btn').addEventListener('click', fetchByAwb);
+    document.getElementById('awb-paste-btn').addEventListener('click', useAwbPaste);
     renderValThumbs();
     return;
   }
@@ -816,6 +835,58 @@ function reviewDecision(valId, decision){
   renderPage();
 }
 
+async function fetchByAwb(){
+  const awb = document.getElementById('awb-input').value.trim();
+  const status = document.getElementById('awb-fetch-status');
+  const fallback = document.getElementById('awb-fallback');
+  if(!awb){ status.textContent = 'Enter an AWB first.'; return; }
+  if(!DATA.settings.awbLookupUrl){ status.textContent = 'No AWB lookup URL configured — set one in Admin.'; return; }
+  status.textContent = 'Fetching from Drive…';
+  fallback.style.display = 'none';
+  try{
+    const res = await fetch(DATA.settings.awbLookupUrl + '?awb=' + encodeURIComponent(awb));
+    if(!res.ok) throw new Error('HTTP ' + res.status);
+    const json = await res.json();
+    await ingestAwbResponse(json, status);
+  }catch(err){
+    status.innerHTML = `<span style="color:var(--red);">Fetch failed (${err.message}) — most likely the browser blocking a cross-origin request to script.google.com. Use the paste-response fallback below.</span>`;
+    fallback.style.display = 'block';
+  }
+}
+
+function useAwbPaste(){
+  const status = document.getElementById('awb-fetch-status');
+  const raw = document.getElementById('awb-paste').value.trim();
+  if(!raw){ status.textContent = 'Paste the JSON response first.'; return; }
+  try{
+    const json = JSON.parse(raw);
+    ingestAwbResponse(json, status);
+  }catch(err){
+    status.innerHTML = `<span style="color:var(--red);">Could not parse that as JSON: ${err.message}</span>`;
+  }
+}
+
+async function ingestAwbResponse(json, status){
+  if(json.error){ status.innerHTML = `<span style="color:var(--red);">Endpoint error: ${json.error}</span>`; return; }
+  if(!json.found){ status.innerHTML = `<span style="color:var(--amber);">No file found in Drive for AWB "${json.awb}".</span>`; return; }
+  let added = 0;
+  for(const m of json.matches){
+    if(!m.base64){ continue; }
+    const dataUrl = `data:${m.mimeType||'image/jpeg'};base64,${m.base64}`;
+    const img = new Image();
+    await new Promise((resolve,reject)=>{ img.onload=resolve; img.onerror=reject; img.src=dataUrl; });
+    const hash = await computeHash(img);
+    VALIDATE_STATE.uploads.push({url: dataUrl, hash, name: m.name});
+    added++;
+  }
+  if(added===0){
+    status.innerHTML = `<span style="color:var(--amber);">Found ${json.matches.length} match(es) but none included base64 image data — check the endpoint isn't using the urlOnly mode.</span>`;
+    return;
+  }
+  status.innerHTML = `<span style="color:var(--forest);">✓ Pulled ${added} image(s) for AWB ${json.awb}.</span>`;
+  renderValThumbs();
+}
+
 /* ============ ADMIN ============ */
 function renderAdmin(main){
   main.innerHTML = `
@@ -850,6 +921,13 @@ function renderAdmin(main){
         </div>
         <button class="btn btn-outline" style="margin-top:14px;" id="btn-retrain">↻ Retrain / Re-index model</button>
         <div id="retrain-note" style="font-size:11.5px;color:var(--muted);margin-top:8px;"></div>
+        <div class="section-title" style="margin-top:22px;">AWB Lookup Web App</div>
+        <div class="formrow">
+          <label>Apps Script Web App URL (doGet, ?awb=)</label>
+          <input type="text" id="awb-url" value="${DATA.settings.awbLookupUrl||''}" placeholder="https://script.google.com/macros/s/.../exec">
+        </div>
+        <button class="btn btn-outline" id="awb-url-save">Save URL</button>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:8px;">Used by the "Fetch by AWB" option in the Validate step.</div>
       </div>
     </div>
     <div class="card" style="padding:18px;margin-top:18px;">
@@ -875,6 +953,11 @@ function renderAdmin(main){
       addAudit('Model re-indexed', DATA.settings.modelVersion);
       saveData(); toast('Re-index complete: '+DATA.settings.modelVersion); renderPage();
     }, 900);
+  });
+  document.getElementById('awb-url-save').addEventListener('click', ()=>{
+    DATA.settings.awbLookupUrl = document.getElementById('awb-url').value.trim();
+    addAudit('AWB lookup URL updated', DATA.settings.awbLookupUrl);
+    saveData(); toast('Saved AWB lookup URL');
   });
 }
 
