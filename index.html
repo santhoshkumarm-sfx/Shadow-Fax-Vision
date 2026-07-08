@@ -101,7 +101,7 @@ tr:last-child td{border-bottom:none;}
 .product-card{padding:14px;display:flex;flex-direction:column;gap:8px;}
 .product-card .thumbs{display:flex;gap:6px;}
 .product-card .thumbs img{width:38px;height:38px;object-fit:cover;border-radius:5px;border:1px solid var(--line);}
-.product-card h4{margin:0;font-size:14.5px;}
+.product-card h4{margin:0;font-size:14.5px;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;}
 .product-card .cat{font-family:var(--mono);font-size:10.5px;color:var(--forest);text-transform:uppercase;letter-spacing:.05em;}
 .product-card .row{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--muted);}
 
@@ -176,7 +176,7 @@ let DATA = {
   images: [],       // {id, productId, url, hash, status:'Verified'|'Fraud', verifiedBy, verifiedDate, source}
   validations: [],   // {id, productId, uploadedImages:[{url,hash}], topMatches, prediction, confidence, avgSimilarity, timestamp, reviewDecision, reviewer, reviewDate}
   settings: { threshOriginal: 95, threshDoubtful: 80, modelVersion: 'v1.0-sim-ahash',
-              awbLookupUrl: 'https://script.google.com/macros/s/AKfycbwXjHMW9SINLjvB2EAG6zuxfv2q942nQ-2Z8Hgh2j6hkE2_3C9rV6FybwX2YwmuwHCMnA/exec' },
+              awbLookupUrl: 'https://script.google.com/macros/s/AKfycbxL1tR9AQrxys_epe_TYmSq9MsP347s7ETnK6oq-NB_oO5OYY4StO-69af4eW-cafZG/exec' },
   audit: []
 };
 let route = 'dashboard';
@@ -985,6 +985,17 @@ function renderAdmin(main){
   document.getElementById('import-run-btn').addEventListener('click', runBulkImport);
 }
 
+function cleanProductName(raw, key){
+  let s = String(raw||'');
+  const braceIdx = s.indexOf('{');
+  if(braceIdx !== -1) s = s.slice(0, braceIdx);
+  if(key && /^\d+$/.test(key)){
+    s = s.replace(new RegExp('\\b'+key+'\\b'), '');
+  }
+  s = s.replace(/\s{2,}/g,' ').trim().replace(/[\s,;:\-]+$/,'');
+  return s || String(raw||'').split(/[\n,(]/)[0].trim();
+}
+
 async function runBulkImport(){
   const status = document.getElementById('import-status');
   const raw = document.getElementById('import-paste').value.trim();
@@ -1009,12 +1020,13 @@ async function runBulkImport(){
     }
     // Product: match by sourceKey (the manifest's productKey) so re-imports update rather than duplicate
     let prod = DATA.products.find(pp=>pp.sourceKey===p.productKey);
+    const cleanName = cleanProductName(p.name, p.productKey);
     if(!prod){
-      prod = {id: uid('prod'), name: p.name, code: genProductCode(), categoryId: cat.id, sourceKey: p.productKey, createdAt: nowISO()};
+      prod = {id: uid('prod'), name: cleanName, code: genProductCode(), categoryId: cat.id, sourceKey: p.productKey, createdAt: nowISO()};
       DATA.products.push(prod);
       productsCreated++;
     } else {
-      prod.name = p.name; prod.categoryId = cat.id;
+      prod.name = cleanName; prod.categoryId = cat.id;
       productsUpdated++;
     }
 
