@@ -175,11 +175,12 @@ let DATA = {
   products: [],
   images: [],       // {id, productId, url, hash, status:'Verified'|'Fraud', verifiedBy, verifiedDate, source}
   validations: [],   // {id, productId, uploadedImages:[{url,hash}], topMatches, prediction, confidence, avgSimilarity, timestamp, reviewDecision, reviewer, reviewDate}
-  settings: { threshOriginal: 95, threshDoubtful: 80, modelVersion: 'v1.0-sim-ahash', autoSyncOnLoad: false,
+  settings: { threshOriginal: 95, threshDoubtful: 80, modelVersion: 'v1.0-sim-ahash', autoSyncOnLoad: false, adminPin: '403403',
               awbLookupUrl: 'https://script.google.com/macros/s/AKfycbxL1tR9AQrxys_epe_TYmSq9MsP347s7ETnK6oq-NB_oO5OYY4StO-69af4eW-cafZG/exec' },
   audit: []
 };
 let route = 'dashboard';
+let adminUnlocked = false;
 let VALIDATE_STATE = { categoryId: null, productId: null, uploads: [], result: null };
 let LIB_FILTER = { q: '', cat: '' };
 
@@ -316,8 +317,38 @@ function renderPage(){
   if(route==='dashboard') return renderDashboard(main);
   if(route==='library') return renderLibrary(main);
   if(route==='validate') return renderValidate(main);
-  if(route==='admin') return renderAdmin(main);
   if(route==='reports') return renderReports(main);
+  if(route==='admin') return adminUnlocked ? renderAdmin(main) : renderAdminLogin(main);
+}
+
+function renderAdminLogin(main){
+  main.innerHTML = `
+    <div class="pagehead">
+      <div><div class="eyebrow">Admin Panel</div><h2>Enter PIN</h2>
+      <p>Admin controls decision thresholds and the Drive/Sheet sync source — enter the PIN to continue.</p></div>
+    </div>
+    <div class="card" style="padding:22px;max-width:340px;">
+      <div class="formrow">
+        <label>Admin PIN</label>
+        <input type="password" id="admin-pin-input" inputmode="numeric" placeholder="••••••" autocomplete="off">
+      </div>
+      <div id="admin-pin-error" style="font-size:12.5px;color:var(--red);margin-bottom:8px;"></div>
+      <button class="btn btn-primary" id="admin-pin-submit" style="width:100%;">Unlock</button>
+    </div>
+  `;
+  const input = document.getElementById('admin-pin-input');
+  const tryUnlock = ()=>{
+    if(input.value.trim() === String(DATA.settings.adminPin)){
+      adminUnlocked = true;
+      renderPage();
+    } else {
+      document.getElementById('admin-pin-error').textContent = 'Incorrect PIN.';
+      input.value=''; input.focus();
+    }
+  };
+  document.getElementById('admin-pin-submit').addEventListener('click', tryUnlock);
+  input.addEventListener('keydown', e=>{ if(e.key==='Enter') tryUnlock(); });
+  input.focus();
 }
 
 /* ============ DASHBOARD ============ */
@@ -934,6 +965,26 @@ function renderAdmin(main){
       </div>
     </div>
     <div class="card" style="padding:18px;margin-top:18px;">
+      <div class="section-title">Security</div>
+      <div class="two-col">
+        <div class="formrow">
+          <label>Current PIN</label>
+          <input type="password" id="pin-current" autocomplete="off">
+        </div>
+        <div></div>
+        <div class="formrow">
+          <label>New PIN</label>
+          <input type="password" id="pin-new" autocomplete="off">
+        </div>
+        <div class="formrow">
+          <label>Confirm new PIN</label>
+          <input type="password" id="pin-confirm" autocomplete="off">
+        </div>
+      </div>
+      <button class="btn btn-outline" id="pin-change-btn">Update PIN</button>
+      <div id="pin-change-status" style="font-size:12.5px;margin-top:8px;"></div>
+    </div>
+    <div class="card" style="padding:18px;margin-top:18px;">
       <div class="section-title">Library Sync — Drive &amp; Sheet</div>
       <div style="font-size:12.5px;color:var(--muted);margin-bottom:14px;">
         Pulls live from your Sheet + Drive folder via the Apps Script Web App below (same URL as the AWB Lookup setting above) — creates/updates categories and products and adds any new images. Safe to run repeatedly; already-imported items are skipped, not duplicated.
@@ -979,6 +1030,20 @@ function renderAdmin(main){
       saveData(); toast('Re-index complete: '+DATA.settings.modelVersion); renderPage();
     }, 900);
   });
+  document.getElementById('pin-change-btn').addEventListener('click', ()=>{
+    const cur = document.getElementById('pin-current').value.trim();
+    const nw = document.getElementById('pin-new').value.trim();
+    const cf = document.getElementById('pin-confirm').value.trim();
+    const st = document.getElementById('pin-change-status');
+    if(cur !== String(DATA.settings.adminPin)){ st.innerHTML='<span style="color:var(--red);">Current PIN is incorrect.</span>'; return; }
+    if(!nw || nw.length<4){ st.innerHTML='<span style="color:var(--red);">New PIN must be at least 4 characters.</span>'; return; }
+    if(nw !== cf){ st.innerHTML='<span style="color:var(--red);">New PIN and confirmation don\'t match.</span>'; return; }
+    DATA.settings.adminPin = nw;
+    addAudit('Admin PIN changed', '');
+    saveData();
+    st.innerHTML = '<span style="color:var(--forest);">✓ PIN updated.</span>';
+    document.getElementById('pin-current').value=''; document.getElementById('pin-new').value=''; document.getElementById('pin-confirm').value='';
+  });
   document.getElementById('awb-url-save').addEventListener('click', ()=>{
     DATA.settings.awbLookupUrl = document.getElementById('awb-url').value.trim();
     addAudit('Sync Web App URL updated', DATA.settings.awbLookupUrl);
@@ -1017,11 +1082,12 @@ function cleanProductName(raw, key){
 }
 
 async function syncNow(isAuto){
-  const statusEl = document.getElementById('sync-status');
+  const realStatusEl = document.getElementById('sync-status');
   const fallback = document.getElementById('sync-fallback');
-  if(!statusEl) return; // not on Admin page (e.g. auto-sync fired before navigation)
+  const headless = !realStatusEl;
+  const statusEl = realStatusEl || { _t:'', set innerHTML(v){ this._t=v; }, set textContent(v){ this._t=v; } };
   if(!DATA.settings.awbLookupUrl){
-    statusEl.innerHTML = '<span style="color:var(--red);">No Sync Web App URL configured above.</span>';
+    if(headless){ toast('Auto-sync: no Sync Web App URL configured'); } else { statusEl.innerHTML = '<span style="color:var(--red);">No Sync Web App URL configured above.</span>'; }
     return;
   }
   statusEl.textContent = isAuto ? 'Auto-syncing from Drive/Sheet…' : 'Fetching live manifest from Drive/Sheet…';
@@ -1032,9 +1098,18 @@ async function syncNow(isAuto){
     const manifest = await res.json();
     if(manifest.error) throw new Error(manifest.error);
     await runBulkImport(manifest, statusEl);
+    if(headless){
+      const plain = statusEl._t.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim();
+      toast('Auto-sync: ' + plain);
+      renderShell();
+    }
   }catch(err){
-    statusEl.innerHTML = `<span style="color:var(--red);">Live sync failed (${err.message}) — likely a cross-origin block on this browser. Use the fallback below.</span>`;
-    if(fallback) fallback.style.display = 'block';
+    const msg = `Live sync failed (${err.message}) — likely a cross-origin block on this browser.`;
+    if(headless){ toast('Auto-sync: ' + msg); }
+    else{
+      statusEl.innerHTML = `<span style="color:var(--red);">${msg} Use the fallback below.</span>`;
+      if(fallback) fallback.style.display = 'block';
+    }
   }
 }
 
@@ -1186,8 +1261,6 @@ function exportCSV(){
   await loadData();
   renderShell();
   if(DATA.settings.autoSyncOnLoad && DATA.settings.awbLookupUrl){
-    route = 'admin';
-    renderShell();
     setTimeout(()=>syncNow(true), 200);
   }
 })();
