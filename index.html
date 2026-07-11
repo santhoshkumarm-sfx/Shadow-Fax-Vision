@@ -175,7 +175,7 @@ let DATA = {
   products: [],
   images: [],       // {id, productId, url, hash, status:'Verified'|'Fraud', verifiedBy, verifiedDate, source}
   validations: [],   // {id, productId, uploadedImages:[{url,hash}], topMatches, prediction, confidence, avgSimilarity, timestamp, reviewDecision, reviewer, reviewDate}
-  settings: { threshOriginal: 95, threshDoubtful: 80, modelVersion: 'v1.0-sim-ahash',
+  settings: { threshOriginal: 95, threshDoubtful: 80, modelVersion: 'v1.0-sim-ahash', autoSyncOnLoad: false,
               awbLookupUrl: 'https://script.google.com/macros/s/AKfycbxL1tR9AQrxys_epe_TYmSq9MsP347s7ETnK6oq-NB_oO5OYY4StO-69af4eW-cafZG/exec' },
   audit: []
 };
@@ -927,24 +927,33 @@ function renderAdmin(main){
           <input type="text" id="awb-url" value="${DATA.settings.awbLookupUrl||''}" placeholder="https://script.google.com/macros/s/.../exec">
         </div>
         <button class="btn btn-outline" id="awb-url-save">Save URL</button>
-        <div style="font-size:11.5px;color:var(--muted);margin-top:8px;">Used by the "Fetch by AWB" option in the Validate step.</div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:8px;">Used by "Fetch by AWB" (Validate step) and "Sync Now" (below).</div>
+        <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;margin-top:12px;cursor:pointer;">
+          <input type="checkbox" id="auto-sync-toggle" ${DATA.settings.autoSyncOnLoad?'checked':''}> Auto-sync from Drive/Sheet every time this portal loads
+        </label>
       </div>
     </div>
     <div class="card" style="padding:18px;margin-top:18px;">
-      <div class="section-title">Bulk Import from Manifest</div>
-      <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px;">
-        Paste or upload the <code>shadowvision-import-manifest.json</code> produced by the Apps Script's <code>buildManifest()</code>. Creates categories/products automatically and pulls every embedded image straight into the Library — no per-product manual entry.
+      <div class="section-title">Library Sync — Drive &amp; Sheet</div>
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:14px;">
+        Pulls live from your Sheet + Drive folder via the Apps Script Web App below (same URL as the AWB Lookup setting above) — creates/updates categories and products and adds any new images. Safe to run repeatedly; already-imported items are skipped, not duplicated.
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-        <input type="file" id="import-file" accept=".json,application/json" style="display:none;">
-        <button class="btn btn-outline" id="import-file-btn">Upload manifest.json</button>
-        <span style="font-size:12px;color:var(--muted);align-self:center;">or paste below</span>
+      <button class="btn btn-primary" id="sync-now-btn">↻ Sync Now</button>
+      <div id="sync-status" style="font-size:12.5px;margin-top:10px;"></div>
+      <div id="sync-fallback" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--line);">
+        <div style="font-size:12.5px;color:var(--muted);margin-bottom:8px;">
+          Live sync didn't come through (likely a cross-origin block on this browser). Fallback: open the Web App URL directly in a new tab, copy the full JSON it shows, and paste it here — or upload the manifest.json file from Drive.
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <input type="file" id="import-file" accept=".json,application/json" style="display:none;">
+          <button class="btn btn-outline" id="import-file-btn">Upload manifest.json</button>
+          <span style="font-size:12px;color:var(--muted);align-self:center;">or paste below</span>
+        </div>
+        <div class="formrow">
+          <textarea id="import-paste" rows="5" placeholder='Paste the full manifest/response JSON here'></textarea>
+        </div>
+        <button class="btn btn-outline" id="import-run-btn">Import pasted data</button>
       </div>
-      <div class="formrow">
-        <textarea id="import-paste" rows="5" placeholder='Paste the full manifest JSON here'></textarea>
-      </div>
-      <button class="btn btn-primary" id="import-run-btn">Import into Library</button>
-      <div id="import-status" style="font-size:12.5px;margin-top:10px;"></div>
     </div>
     <div class="card" style="padding:18px;margin-top:18px;">
       <div class="section-title">Audit Log</div>
@@ -972,9 +981,15 @@ function renderAdmin(main){
   });
   document.getElementById('awb-url-save').addEventListener('click', ()=>{
     DATA.settings.awbLookupUrl = document.getElementById('awb-url').value.trim();
-    addAudit('AWB lookup URL updated', DATA.settings.awbLookupUrl);
-    saveData(); toast('Saved AWB lookup URL');
+    addAudit('Sync Web App URL updated', DATA.settings.awbLookupUrl);
+    saveData(); toast('Saved Web App URL');
   });
+  document.getElementById('auto-sync-toggle').addEventListener('change', (e)=>{
+    DATA.settings.autoSyncOnLoad = e.target.checked;
+    addAudit('Auto-sync on load', e.target.checked ? 'enabled' : 'disabled');
+    saveData(); toast(e.target.checked ? 'Auto-sync enabled' : 'Auto-sync disabled');
+  });
+  document.getElementById('sync-now-btn').addEventListener('click', ()=>syncNow(false));
   const importFileInput = document.getElementById('import-file');
   document.getElementById('import-file-btn').addEventListener('click', ()=>importFileInput.click());
   importFileInput.addEventListener('change', async (e)=>{
@@ -982,7 +997,12 @@ function renderAdmin(main){
     if(!file) return;
     document.getElementById('import-paste').value = await file.text();
   });
-  document.getElementById('import-run-btn').addEventListener('click', runBulkImport);
+  document.getElementById('import-run-btn').addEventListener('click', ()=>{
+    const raw = document.getElementById('import-paste').value.trim();
+    if(!raw){ toast('Paste or upload a manifest first'); return; }
+    try{ runBulkImport(JSON.parse(raw), document.getElementById('sync-status')); }
+    catch(err){ document.getElementById('sync-status').innerHTML = `<span style="color:var(--red);">Not valid JSON: ${err.message}</span>`; }
+  });
 }
 
 function cleanProductName(raw, key){
@@ -996,13 +1016,29 @@ function cleanProductName(raw, key){
   return s || String(raw||'').split(/[\n,(]/)[0].trim();
 }
 
-async function runBulkImport(){
-  const status = document.getElementById('import-status');
-  const raw = document.getElementById('import-paste').value.trim();
-  if(!raw){ status.innerHTML = '<span style="color:var(--red);">Paste or upload a manifest first.</span>'; return; }
-  let manifest;
-  try{ manifest = JSON.parse(raw); }
-  catch(err){ status.innerHTML = `<span style="color:var(--red);">Not valid JSON: ${err.message}</span>`; return; }
+async function syncNow(isAuto){
+  const statusEl = document.getElementById('sync-status');
+  const fallback = document.getElementById('sync-fallback');
+  if(!statusEl) return; // not on Admin page (e.g. auto-sync fired before navigation)
+  if(!DATA.settings.awbLookupUrl){
+    statusEl.innerHTML = '<span style="color:var(--red);">No Sync Web App URL configured above.</span>';
+    return;
+  }
+  statusEl.textContent = isAuto ? 'Auto-syncing from Drive/Sheet…' : 'Fetching live manifest from Drive/Sheet…';
+  if(fallback) fallback.style.display = 'none';
+  try{
+    const res = await fetch(DATA.settings.awbLookupUrl);
+    if(!res.ok) throw new Error('HTTP ' + res.status);
+    const manifest = await res.json();
+    if(manifest.error) throw new Error(manifest.error);
+    await runBulkImport(manifest, statusEl);
+  }catch(err){
+    statusEl.innerHTML = `<span style="color:var(--red);">Live sync failed (${err.message}) — likely a cross-origin block on this browser. Use the fallback below.</span>`;
+    if(fallback) fallback.style.display = 'block';
+  }
+}
+
+async function runBulkImport(manifest, status){
   if(!manifest.products || !Array.isArray(manifest.products)){
     status.innerHTML = '<span style="color:var(--red);">This doesn\'t look like a shadowvision manifest (no "products" array).</span>';
     return;
@@ -1043,7 +1079,7 @@ async function runBulkImport(){
           const hash = await computeHash(el);
           DATA.images.push({
             id: uid('img'), productId: prod.id, url: dataUrl, hash,
-            status: 'Verified', verifiedBy: 'Nvd (bulk import)', verifiedDate: nowISO(),
+            status: 'Verified', verifiedBy: 'Nvd (sync)', verifiedDate: nowISO(),
             source: 'library', _sourceFile: img.name, _sourceAwb: shipment.awb
           });
           imagesAdded++;
@@ -1052,13 +1088,13 @@ async function runBulkImport(){
     }
   }
 
-  addAudit('Bulk import from manifest', `${productsCreated} new products, ${productsUpdated} updated, ${imagesAdded} images added`);
+  addAudit('Library synced', `${productsCreated} new products, ${productsUpdated} updated, ${imagesAdded} images added`);
   saveData();
-  status.innerHTML = `<span style="color:var(--forest);">✓ Done — ${productsCreated} product(s) created, ${productsUpdated} updated, ${imagesAdded} image(s) added.</span>` +
+  status.innerHTML = `<span style="color:var(--forest);">✓ Synced — ${productsCreated} product(s) created, ${productsUpdated} updated, ${imagesAdded} image(s) added.</span>` +
     (imagesSkippedDup ? `<br>${imagesSkippedDup} image(s) skipped (already imported).` : '') +
-    (imagesSkippedNoBase64 ? `<br><span style="color:var(--amber);">${imagesSkippedNoBase64} image(s) skipped — no embedded base64 data (re-run buildManifest() with the latest script version).</span>` : '') +
+    (imagesSkippedNoBase64 ? `<br><span style="color:var(--amber);">${imagesSkippedNoBase64} image(s) skipped — no embedded base64 data.</span>` : '') +
     `<br><span style="color:var(--muted);">Check Dashboard / Library to see the new counts.</span>`;
-  toast('Import complete — see status below');
+  toast('Sync complete');
 }
 
 /* ============ REPORTS ============ */
@@ -1149,6 +1185,11 @@ function exportCSV(){
   document.getElementById('app').innerHTML = '<div class="loading-note" style="width:100%;padding:60px;">Loading ShadowVision…</div>';
   await loadData();
   renderShell();
+  if(DATA.settings.autoSyncOnLoad && DATA.settings.awbLookupUrl){
+    route = 'admin';
+    renderShell();
+    setTimeout(()=>syncNow(true), 200);
+  }
 })();
 </script>
 </body>
