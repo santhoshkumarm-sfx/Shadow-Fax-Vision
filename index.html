@@ -175,7 +175,7 @@ let DATA = {
   products: [],
   images: [],       // {id, productId, url, hash, status:'Verified'|'Fraud', verifiedBy, verifiedDate, source}
   validations: [],   // {id, productId, uploadedImages:[{url,hash}], topMatches, prediction, confidence, avgSimilarity, timestamp, reviewDecision, reviewer, reviewDate}
-  settings: { threshOriginal: 95, threshDoubtful: 80, modelVersion: 'v1.0-sim-ahash', autoSyncOnLoad: false, adminPin: '403403',
+  settings: { threshOriginal: 95, threshDoubtful: 80, modelVersion: 'v1.0-sim-ahash', autoSyncOnLoad: true, adminPin: '403403',
               awbLookupUrl: 'https://script.google.com/macros/s/AKfycbxL1tR9AQrxys_epe_TYmSq9MsP347s7ETnK6oq-NB_oO5OYY4StO-69af4eW-cafZG/exec' },
   audit: []
 };
@@ -944,23 +944,15 @@ function renderAdmin(main){
         <button class="btn btn-primary" id="th-save" style="margin-top:14px;">Save thresholds</button>
       </div>
       <div class="card" style="padding:18px;">
-        <div class="section-title">Model</div>
-        <div style="font-size:13px;line-height:1.8;">
-          Active version: <b>${DATA.settings.modelVersion}</b><br>
-          Verified images indexed: <b>${DATA.images.length}</b><br>
-          Human-reviewed feedback images: <b>${DATA.images.filter(i=>i.source==='validation-feedback').length}</b>
-        </div>
-        <button class="btn btn-outline" style="margin-top:14px;" id="btn-retrain">↻ Retrain / Re-index model</button>
-        <div id="retrain-note" style="font-size:11.5px;color:var(--muted);margin-top:8px;"></div>
-        <div class="section-title" style="margin-top:22px;">AWB Lookup Web App</div>
+        <div class="section-title">Drive &amp; Sheet Sync Settings</div>
         <div class="formrow">
           <label>Apps Script Web App URL (doGet, ?awb=)</label>
           <input type="text" id="awb-url" value="${DATA.settings.awbLookupUrl||''}" placeholder="https://script.google.com/macros/s/.../exec">
         </div>
         <button class="btn btn-outline" id="awb-url-save">Save URL</button>
-        <div style="font-size:11.5px;color:var(--muted);margin-top:8px;">Used by "Fetch by AWB" (Validate step) and "Sync Now" (below).</div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:8px;">Used by "Fetch by AWB" (Validate step) and Library Sync (below).</div>
         <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;margin-top:12px;cursor:pointer;">
-          <input type="checkbox" id="auto-sync-toggle" ${DATA.settings.autoSyncOnLoad?'checked':''}> Auto-sync from Drive/Sheet every time this portal loads
+          <input type="checkbox" id="auto-sync-toggle" ${DATA.settings.autoSyncOnLoad?'checked':''}> Keep this portal auto-synced with Drive/Sheet (on load + every few minutes)
         </label>
       </div>
     </div>
@@ -1021,15 +1013,6 @@ function renderAdmin(main){
     addAudit('Thresholds updated', `Original ≥${o}%, Doubtful ≥${d}%`);
     saveData(); toast('Thresholds saved'); renderPage();
   });
-  document.getElementById('btn-retrain').addEventListener('click', ()=>{
-    const note = document.getElementById('retrain-note');
-    note.textContent = 'Re-indexing embeddings for '+DATA.images.length+' images…';
-    setTimeout(()=>{
-      DATA.settings.modelVersion = 'v1.' + (parseInt(DATA.settings.modelVersion.split('.')[1])+1) + '-sim-ahash';
-      addAudit('Model re-indexed', DATA.settings.modelVersion);
-      saveData(); toast('Re-index complete: '+DATA.settings.modelVersion); renderPage();
-    }, 900);
-  });
   document.getElementById('pin-change-btn').addEventListener('click', ()=>{
     const cur = document.getElementById('pin-current').value.trim();
     const nw = document.getElementById('pin-new').value.trim();
@@ -1048,11 +1031,14 @@ function renderAdmin(main){
     DATA.settings.awbLookupUrl = document.getElementById('awb-url').value.trim();
     addAudit('Sync Web App URL updated', DATA.settings.awbLookupUrl);
     saveData(); toast('Saved Web App URL');
+    startAutoSyncLoop();
   });
   document.getElementById('auto-sync-toggle').addEventListener('change', (e)=>{
     DATA.settings.autoSyncOnLoad = e.target.checked;
     addAudit('Auto-sync on load', e.target.checked ? 'enabled' : 'disabled');
     saveData(); toast(e.target.checked ? 'Auto-sync enabled' : 'Auto-sync disabled');
+    startAutoSyncLoop();
+    if(e.target.checked) syncNow(true);
   });
   document.getElementById('sync-now-btn').addEventListener('click', ()=>syncNow(false));
   const importFileInput = document.getElementById('import-file');
@@ -1256,6 +1242,14 @@ function exportCSV(){
 }
 
 /* ============ INIT ============ */
+let autoSyncInterval = null;
+function startAutoSyncLoop(){
+  if(autoSyncInterval) clearInterval(autoSyncInterval);
+  if(DATA.settings.autoSyncOnLoad && DATA.settings.awbLookupUrl){
+    autoSyncInterval = setInterval(()=>syncNow(true), 3 * 60 * 1000); // every 3 minutes
+  }
+}
+
 (async function init(){
   document.getElementById('app').innerHTML = '<div class="loading-note" style="width:100%;padding:60px;">Loading ShadowVision…</div>';
   await loadData();
@@ -1263,6 +1257,7 @@ function exportCSV(){
   if(DATA.settings.autoSyncOnLoad && DATA.settings.awbLookupUrl){
     setTimeout(()=>syncNow(true), 200);
   }
+  startAutoSyncLoop();
 })();
 </script>
 </body>
