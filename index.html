@@ -188,18 +188,48 @@ function uid(p){ return p + '_' + Math.random().toString(36).slice(2,9); }
 function nowISO(){ return new Date().toISOString(); }
 function fmtDate(iso){ const d = new Date(iso); return d.toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}) + ' ' + d.toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}); }
 
+/* ============ PERSISTENCE (IndexedDB — works for a standalone file, unlike window.storage) ============ */
+const IDB_NAME = 'shadowvision-db';
+const IDB_STORE = 'kv';
+function idbOpen(){
+  return new Promise((resolve,reject)=>{
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = ()=>{ req.result.createObjectStore(IDB_STORE); };
+    req.onsuccess = ()=>resolve(req.result);
+    req.onerror = ()=>reject(req.error);
+  });
+}
+async function idbGet(key){
+  const db = await idbOpen();
+  return new Promise((resolve,reject)=>{
+    const tx = db.transaction(IDB_STORE,'readonly');
+    const req = tx.objectStore(IDB_STORE).get(key);
+    req.onsuccess = ()=>resolve(req.result);
+    req.onerror = ()=>reject(req.error);
+  });
+}
+async function idbSet(key, value){
+  const db = await idbOpen();
+  return new Promise((resolve,reject)=>{
+    const tx = db.transaction(IDB_STORE,'readwrite');
+    tx.objectStore(IDB_STORE).put(value, key);
+    tx.oncomplete = ()=>resolve(true);
+    tx.onerror = ()=>reject(tx.error);
+  });
+}
+
 async function loadData(){
   try{
-    const res = await window.storage.get(STORAGE_KEY, false);
-    if(res && res.value){ DATA = Object.assign(DATA, JSON.parse(res.value)); }
-  }catch(e){ /* no data yet */ }
+    const val = await idbGet(STORAGE_KEY);
+    if(val){ DATA = Object.assign(DATA, JSON.parse(val)); }
+  }catch(e){ console.warn('No local cache yet (first run, or a very old browser):', e); }
 }
 let saveTimer=null;
 function saveData(){
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async ()=>{
-    try{ await window.storage.set(STORAGE_KEY, JSON.stringify(DATA), false); }
-    catch(e){ console.error('save failed', e); toast('⚠ Could not save — storage error'); }
+    try{ await idbSet(STORAGE_KEY, JSON.stringify(DATA)); }
+    catch(e){ console.error('save failed', e); toast('⚠ Could not save locally — storage error'); }
   }, 200);
 }
 
@@ -944,58 +974,24 @@ function renderAdmin(main){
         <button class="btn btn-primary" id="th-save" style="margin-top:14px;">Save thresholds</button>
       </div>
       <div class="card" style="padding:18px;">
-        <div class="section-title">Drive &amp; Sheet Sync Settings</div>
-        <div class="formrow">
-          <label>Apps Script Web App URL (doGet, ?awb=)</label>
-          <input type="text" id="awb-url" value="${DATA.settings.awbLookupUrl||''}" placeholder="https://script.google.com/macros/s/.../exec">
+        <div class="section-title">Security</div>
+        <div class="two-col">
+          <div class="formrow">
+            <label>Current PIN</label>
+            <input type="password" id="pin-current" autocomplete="off">
+          </div>
+          <div></div>
+          <div class="formrow">
+            <label>New PIN</label>
+            <input type="password" id="pin-new" autocomplete="off">
+          </div>
+          <div class="formrow">
+            <label>Confirm new PIN</label>
+            <input type="password" id="pin-confirm" autocomplete="off">
+          </div>
         </div>
-        <button class="btn btn-outline" id="awb-url-save">Save URL</button>
-        <div style="font-size:11.5px;color:var(--muted);margin-top:8px;">Used by "Fetch by AWB" (Validate step) and Library Sync (below).</div>
-        <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;margin-top:12px;cursor:pointer;">
-          <input type="checkbox" id="auto-sync-toggle" ${DATA.settings.autoSyncOnLoad?'checked':''}> Keep this portal auto-synced with Drive/Sheet (on load + every few minutes)
-        </label>
-      </div>
-    </div>
-    <div class="card" style="padding:18px;margin-top:18px;">
-      <div class="section-title">Security</div>
-      <div class="two-col">
-        <div class="formrow">
-          <label>Current PIN</label>
-          <input type="password" id="pin-current" autocomplete="off">
-        </div>
-        <div></div>
-        <div class="formrow">
-          <label>New PIN</label>
-          <input type="password" id="pin-new" autocomplete="off">
-        </div>
-        <div class="formrow">
-          <label>Confirm new PIN</label>
-          <input type="password" id="pin-confirm" autocomplete="off">
-        </div>
-      </div>
-      <button class="btn btn-outline" id="pin-change-btn">Update PIN</button>
-      <div id="pin-change-status" style="font-size:12.5px;margin-top:8px;"></div>
-    </div>
-    <div class="card" style="padding:18px;margin-top:18px;">
-      <div class="section-title">Library Sync — Drive &amp; Sheet</div>
-      <div style="font-size:12.5px;color:var(--muted);margin-bottom:14px;">
-        Pulls live from your Sheet + Drive folder via the Apps Script Web App below (same URL as the AWB Lookup setting above) — creates/updates categories and products and adds any new images. Safe to run repeatedly; already-imported items are skipped, not duplicated.
-      </div>
-      <button class="btn btn-primary" id="sync-now-btn">↻ Sync Now</button>
-      <div id="sync-status" style="font-size:12.5px;margin-top:10px;"></div>
-      <div id="sync-fallback" style="display:none;margin-top:14px;padding-top:14px;border-top:1px solid var(--line);">
-        <div style="font-size:12.5px;color:var(--muted);margin-bottom:8px;">
-          Live sync didn't come through (likely a cross-origin block on this browser). Fallback: open the Web App URL directly in a new tab, copy the full JSON it shows, and paste it here — or upload the manifest.json file from Drive.
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-          <input type="file" id="import-file" accept=".json,application/json" style="display:none;">
-          <button class="btn btn-outline" id="import-file-btn">Upload manifest.json</button>
-          <span style="font-size:12px;color:var(--muted);align-self:center;">or paste below</span>
-        </div>
-        <div class="formrow">
-          <textarea id="import-paste" rows="5" placeholder='Paste the full manifest/response JSON here'></textarea>
-        </div>
-        <button class="btn btn-outline" id="import-run-btn">Import pasted data</button>
+        <button class="btn btn-outline" id="pin-change-btn">Update PIN</button>
+        <div id="pin-change-status" style="font-size:12.5px;margin-top:8px;"></div>
       </div>
     </div>
     <div class="card" style="padding:18px;margin-top:18px;">
@@ -1027,33 +1023,6 @@ function renderAdmin(main){
     st.innerHTML = '<span style="color:var(--forest);">✓ PIN updated.</span>';
     document.getElementById('pin-current').value=''; document.getElementById('pin-new').value=''; document.getElementById('pin-confirm').value='';
   });
-  document.getElementById('awb-url-save').addEventListener('click', ()=>{
-    DATA.settings.awbLookupUrl = document.getElementById('awb-url').value.trim();
-    addAudit('Sync Web App URL updated', DATA.settings.awbLookupUrl);
-    saveData(); toast('Saved Web App URL');
-    startAutoSyncLoop();
-  });
-  document.getElementById('auto-sync-toggle').addEventListener('change', (e)=>{
-    DATA.settings.autoSyncOnLoad = e.target.checked;
-    addAudit('Auto-sync on load', e.target.checked ? 'enabled' : 'disabled');
-    saveData(); toast(e.target.checked ? 'Auto-sync enabled' : 'Auto-sync disabled');
-    startAutoSyncLoop();
-    if(e.target.checked) syncNow(true);
-  });
-  document.getElementById('sync-now-btn').addEventListener('click', ()=>syncNow(false));
-  const importFileInput = document.getElementById('import-file');
-  document.getElementById('import-file-btn').addEventListener('click', ()=>importFileInput.click());
-  importFileInput.addEventListener('change', async (e)=>{
-    const file = e.target.files[0];
-    if(!file) return;
-    document.getElementById('import-paste').value = await file.text();
-  });
-  document.getElementById('import-run-btn').addEventListener('click', ()=>{
-    const raw = document.getElementById('import-paste').value.trim();
-    if(!raw){ toast('Paste or upload a manifest first'); return; }
-    try{ runBulkImport(JSON.parse(raw), document.getElementById('sync-status')); }
-    catch(err){ document.getElementById('sync-status').innerHTML = `<span style="color:var(--red);">Not valid JSON: ${err.message}</span>`; }
-  });
 }
 
 function cleanProductName(raw, key){
@@ -1067,17 +1036,39 @@ function cleanProductName(raw, key){
   return s || String(raw||'').split(/[\n,(]/)[0].trim();
 }
 
+async function mapWithConcurrency(items, limit, fn){
+  const results = new Array(items.length);
+  let i = 0;
+  async function worker(){
+    while(i < items.length){
+      const idx = i++;
+      try{ results[idx] = await fn(items[idx], idx); }
+      catch(e){ results[idx] = {error: e.message}; }
+    }
+  }
+  const workers = Array.from({length: Math.min(limit, items.length)}, worker);
+  await Promise.all(workers);
+  return results;
+}
+
+async function fetchFileBase64(fileId){
+  const url = DATA.settings.awbLookupUrl + '?fileId=' + encodeURIComponent(fileId);
+  const res = await fetch(url);
+  if(!res.ok) throw new Error('HTTP ' + res.status);
+  const json = await res.json();
+  if(json.error) throw new Error(json.error);
+  return json; // {id, name, mimeType, base64}
+}
+
 async function syncNow(isAuto){
   const realStatusEl = document.getElementById('sync-status');
-  const fallback = document.getElementById('sync-fallback');
   const headless = !realStatusEl;
   const statusEl = realStatusEl || { _t:'', set innerHTML(v){ this._t=v; }, set textContent(v){ this._t=v; } };
   if(!DATA.settings.awbLookupUrl){
-    if(headless){ toast('Auto-sync: no Sync Web App URL configured'); } else { statusEl.innerHTML = '<span style="color:var(--red);">No Sync Web App URL configured above.</span>'; }
+    if(headless){ toast('Auto-sync: no Sync Web App URL configured'); } else { statusEl.innerHTML = '<span style="color:var(--red);">No Sync Web App URL configured.</span>'; }
     return;
   }
-  statusEl.textContent = isAuto ? 'Auto-syncing from Drive/Sheet…' : 'Fetching live manifest from Drive/Sheet…';
-  if(fallback) fallback.style.display = 'none';
+  statusEl.textContent = isAuto ? 'Checking Drive/Sheet for changes…' : 'Checking for changes…';
   try{
     const res = await fetch(DATA.settings.awbLookupUrl);
     if(!res.ok) throw new Error('HTTP ' + res.status);
@@ -1086,16 +1077,13 @@ async function syncNow(isAuto){
     await runBulkImport(manifest, statusEl);
     if(headless){
       const plain = statusEl._t.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim();
-      toast('Auto-sync: ' + plain);
+      if(!/already up to date/i.test(plain)) toast('Sync: ' + plain);
       renderShell();
     }
   }catch(err){
-    const msg = `Live sync failed (${err.message}) — likely a cross-origin block on this browser.`;
-    if(headless){ toast('Auto-sync: ' + msg); }
-    else{
-      statusEl.innerHTML = `<span style="color:var(--red);">${msg} Use the fallback below.</span>`;
-      if(fallback) fallback.style.display = 'block';
-    }
+    const msg = `Sync failed (${err.message}) — likely a cross-origin block on this browser.`;
+    if(headless){ toast(msg); }
+    else{ statusEl.innerHTML = `<span style="color:var(--red);">${msg}</span>`; }
   }
 }
 
@@ -1105,17 +1093,16 @@ async function runBulkImport(manifest, status){
     return;
   }
 
-  status.textContent = 'Importing…';
-  let productsCreated=0, productsUpdated=0, imagesAdded=0, imagesSkippedNoBase64=0, imagesSkippedDup=0;
+  // Pass 1: create/update categories + products (cheap, no network), and figure out
+  // which images we don't already have cached locally — nothing here re-downloads
+  // anything we already have.
+  let productsCreated=0, productsUpdated=0;
+  const pending = []; // {prod, awb, img: {id,name,mimeType}}
 
   for(const p of manifest.products){
-    // Category: match by name (case-insensitive), create if new
     let cat = DATA.categories.find(c=>c.name.toLowerCase()===String(p.category||'Uncategorized').toLowerCase());
-    if(!cat){
-      cat = {id: uid('cat'), name: p.category || 'Uncategorized'};
-      DATA.categories.push(cat);
-    }
-    // Product: match by sourceKey (the manifest's productKey) so re-imports update rather than duplicate
+    if(!cat){ cat = {id: uid('cat'), name: p.category || 'Uncategorized'}; DATA.categories.push(cat); }
+
     let prod = DATA.products.find(pp=>pp.sourceKey===p.productKey);
     const cleanName = cleanProductName(p.name, p.productKey);
     if(!prod){
@@ -1129,33 +1116,45 @@ async function runBulkImport(manifest, status){
 
     for(const shipment of (p.shipments||[])){
       for(const img of (shipment.images||[])){
-        if(!img.base64){ imagesSkippedNoBase64++; continue; }
-        // Dedupe: same product + same source filename already imported
-        const dup = DATA.images.some(existing=>existing.productId===prod.id && existing._sourceFile===img.name);
-        if(dup){ imagesSkippedDup++; continue; }
-        const dataUrl = `data:${img.mimeType||'image/jpeg'};base64,${img.base64}`;
-        const el = new Image();
-        try{
-          await new Promise((resolve,reject)=>{ el.onload=resolve; el.onerror=reject; el.src=dataUrl; });
-          const hash = await computeHash(el);
-          DATA.images.push({
-            id: uid('img'), productId: prod.id, url: dataUrl, hash,
-            status: 'Verified', verifiedBy: 'Nvd (sync)', verifiedDate: nowISO(),
-            source: 'library', _sourceFile: img.name, _sourceAwb: shipment.awb
-          });
-          imagesAdded++;
-        }catch(e){ imagesSkippedNoBase64++; }
+        const already = DATA.images.some(existing=>existing.productId===prod.id && existing._sourceFile===img.name);
+        if(!already) pending.push({prod, awb: shipment.awb, img});
       }
     }
   }
+  saveData(); // save new/updated products+categories immediately, independent of image fetch
 
-  addAudit('Library synced', `${productsCreated} new products, ${productsUpdated} updated, ${imagesAdded} images added`);
+  if(pending.length === 0){
+    addAudit('Library synced', `${productsCreated} new products, ${productsUpdated} updated, already up to date on images`);
+    status.innerHTML = `<span style="color:var(--forest);">✓ Already up to date${productsCreated?` — ${productsCreated} new product(s) added`:''}.</span>`;
+    return;
+  }
+
+  // Pass 2: fetch ONLY the missing images, a few at a time in parallel — this is
+  // the part that used to fetch/re-encode the entire library on every sync.
+  let imagesAdded=0, imagesFailed=0, done=0;
+  await mapWithConcurrency(pending, 4, async (task)=>{
+    try{
+      const file = await fetchFileBase64(task.img.id);
+      const dataUrl = `data:${file.mimeType||'image/jpeg'};base64,${file.base64}`;
+      const el = new Image();
+      await new Promise((resolve,reject)=>{ el.onload=resolve; el.onerror=reject; el.src=dataUrl; });
+      const hash = await computeHash(el);
+      DATA.images.push({
+        id: uid('img'), productId: task.prod.id, url: dataUrl, hash,
+        status: 'Verified', verifiedBy: 'Nvd (sync)', verifiedDate: nowISO(),
+        source: 'library', _sourceFile: task.img.name, _sourceAwb: task.awb
+      });
+      imagesAdded++;
+    }catch(e){ imagesFailed++; }
+    done++;
+    status.textContent = `Fetching new images… ${done}/${pending.length}`;
+  });
+
+  addAudit('Library synced', `${productsCreated} new products, ${productsUpdated} updated, ${imagesAdded} new images fetched`);
   saveData();
-  status.innerHTML = `<span style="color:var(--forest);">✓ Synced — ${productsCreated} product(s) created, ${productsUpdated} updated, ${imagesAdded} image(s) added.</span>` +
-    (imagesSkippedDup ? `<br>${imagesSkippedDup} image(s) skipped (already imported).` : '') +
-    (imagesSkippedNoBase64 ? `<br><span style="color:var(--amber);">${imagesSkippedNoBase64} image(s) skipped — no embedded base64 data.</span>` : '') +
+  status.innerHTML = `<span style="color:var(--forest);">✓ Synced — ${productsCreated} product(s) created, ${productsUpdated} updated, ${imagesAdded} new image(s) added.</span>` +
+    (imagesFailed ? `<br><span style="color:var(--amber);">${imagesFailed} image(s) failed to fetch — try syncing again.</span>` : '') +
     `<br><span style="color:var(--muted);">Check Dashboard / Library to see the new counts.</span>`;
-  toast('Sync complete');
 }
 
 /* ============ REPORTS ============ */
@@ -1245,7 +1244,7 @@ function exportCSV(){
 let autoSyncInterval = null;
 function startAutoSyncLoop(){
   if(autoSyncInterval) clearInterval(autoSyncInterval);
-  if(DATA.settings.autoSyncOnLoad && DATA.settings.awbLookupUrl){
+  if(DATA.settings.awbLookupUrl){
     autoSyncInterval = setInterval(()=>syncNow(true), 3 * 60 * 1000); // every 3 minutes
   }
 }
@@ -1254,7 +1253,7 @@ function startAutoSyncLoop(){
   document.getElementById('app').innerHTML = '<div class="loading-note" style="width:100%;padding:60px;">Loading ShadowVision…</div>';
   await loadData();
   renderShell();
-  if(DATA.settings.autoSyncOnLoad && DATA.settings.awbLookupUrl){
+  if(DATA.settings.awbLookupUrl){
     setTimeout(()=>syncNow(true), 200);
   }
   startAutoSyncLoop();
